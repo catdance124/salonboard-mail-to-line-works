@@ -31,7 +31,7 @@ const CONFIG = (() => {
 // ============================================================
 function forwardGmailToLineWorks() {
   const label = getOrCreateLabel(CONFIG.PROCESSED_LABEL);
-  const query = `from:${CONFIG.SENDER_EMAIL} newer_than:7d`;
+  const query = `from:${CONFIG.SENDER_EMAIL} "◇ご予約内容" newer_than:7d`;
   const threads = GmailApp.search(query);
 
   if (threads.length === 0) {
@@ -59,14 +59,10 @@ function forwardGmailToLineWorks() {
       const body = message.getPlainBody() || "";
 
       let text;
-      if (subject.includes("予約連絡")) {
-        text = formatReservation(body);
-      } else if (subject.includes("キャンセル連絡")) {
+      if (subject.includes("キャンセル")) {
         text = formatCancellation(body);
       } else {
-        Logger.log(`未対応の件名のためスキップ: ${subject}`);
-        processedIds.add(messageId);
-        return;
+        text = formatReservation(body);
       }
 
       const success = sendToLineWorks(token, text);
