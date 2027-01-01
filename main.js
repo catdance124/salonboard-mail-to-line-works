@@ -67,7 +67,9 @@ function forwardGmailToLineWorks() {
 
       const success = sendToLineWorks(token, text);
       if (success) {
+        // 途中で例外が起きても再送しないよう、送信のたびに保存する
         processedIds.add(messageId);
+        saveProcessedMessageIds(processedIds);
         thread.addLabel(label);
         Logger.log(`転送成功: ${subject}`);
       } else {
@@ -75,8 +77,6 @@ function forwardGmailToLineWorks() {
       }
     });
   });
-
-  saveProcessedMessageIds(processedIds);
 }
 
 // ============================================================
@@ -240,7 +240,8 @@ function getProcessedMessageIds() {
 }
 
 function saveProcessedMessageIds(idsSet) {
-  const ids = Array.from(idsSet).slice(-150);
+  // スクリプトプロパティの上限（1値 9KB）に収まる件数だけ残す
+  const ids = Array.from(idsSet).slice(-400);
   PropertiesService.getScriptProperties().setProperty(
     "PROCESSED_MESSAGE_IDS",
     JSON.stringify(ids)
