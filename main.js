@@ -83,41 +83,20 @@ function forwardGmailToLineWorks() {
 // 予約連絡のフォーマット
 // ============================================================
 function formatReservation(body) {
-  const extract = (pattern) => {
-    const m = body.match(pattern);
-    return m ? m[1].trim() : "不明";
-  };
-
-  const name          = extract(/■氏名\s*\n\s*(.+)/);
-  const datetime      = extract(/■来店日時\s*\n\s*(.+)/);
-  const staff         = extract(/■指名スタッフ\s*\n\s*(.+)/);
-  const amount        = extract(/予約時合計金額\s*([0-9,]+円)/);
-
-  const menuMatch = body.match(/■メニュー\s*\n([\s\S]*?)■ご利用クーポン/);
-  const menus = menuMatch
-    ? menuMatch[1].split("\n").map(l => l.trim()).filter(l => l).join("／")
-    : "不明";
-
-  const couponMatch = body.match(/■ご利用クーポン\s*\n([\s\S]*?)(?:■合計金額|PC版SALON)/);
-  const couponLines = couponMatch
-    ? couponMatch[1].split("\n").map(l => l.trim()).filter(l => l && !l.match(/^\[.+\]$/))
-    : [];
-  const coupon = couponLines.length > 0 ? couponLines.join("／") : "なし";
-
-  const answerMatch = body.match(/　回答[：:]\s*([\s\S]+?)(?=\n\s*\n|PC版SALON)/);
-  const answer = answerMatch ? answerMatch[1].trim() : "なし";
+  const request = extractRequest(body);
 
   return (
     `🆕 予約が入りました\n` +
     `───────\n` +
-    `📅 ${datetime}\n` +
-    `👤 ${name}\n` +
+    `📅 ${extractDatetime(body)}\n` +
+    `👤 ${extractName(body)}\n` +
     `\n` +
-    `💅 ${menus}\n` +
-    `🎫 ${coupon}\n` +
-    `💰 ${amount}\n` +
-    `👩‍🎨 指名：${staff}\n` +
-    `💬 お客様回答：${answer}`
+    `💅 ${extractMenus(body)}\n` +
+    `🎫 ${extractCoupon(body)}\n` +
+    `💰 ${extractAmount(body)}\n` +
+    `👩‍🎨 指名：${extractStaff(body)}\n` +
+    (request ? `📝 ご要望：${request}\n` : "") +
+    `💬 お客様回答：${extractAnswer(body)}`
   );
 }
 
@@ -125,29 +104,84 @@ function formatReservation(body) {
 // キャンセル連絡のフォーマット
 // ============================================================
 function formatCancellation(body) {
-  const extract = (pattern) => {
-    const m = body.match(pattern);
-    return m ? m[1].trim() : "不明";
-  };
-
-  const name          = extract(/■氏名\s*\n\s*(.+)/);
-  const datetime      = extract(/■来店日時\s*\n\s*(.+)/);
-  const staff         = extract(/■指名スタッフ\s*\n\s*(.+)/);
-
-  const menuMatch = body.match(/■メニュー\s*\n([\s\S]*?)(?:■ご利用クーポン|PC版SALON)/);
-  const menus = menuMatch
-    ? menuMatch[1].split("\n").map(l => l.trim()).filter(l => l).join("／")
-    : "不明";
-
   return (
     `❌ キャンセルがありました\n` +
     `───────\n` +
-    `📅 ${datetime}\n` +
-    `👤 ${name}\n` +
+    `📅 ${extractDatetime(body)}\n` +
+    `👤 ${extractName(body)}\n` +
     `\n` +
-    `💅 ${menus}\n` +
-    `👩‍🎨 指名：${staff}`
+    `💅 ${extractMenus(body)}\n` +
+    `🎫 ${extractCoupon(body)}\n` +
+    `👩‍🎨 指名：${extractStaff(body)}`
   );
+}
+
+// ============================================================
+// メール本文からの項目抽出
+// ============================================================
+// 正規表現の1つ目のグループを返す（見つからない・空の場合は fallback）
+function extractText(body, pattern, fallback) {
+  const m = body.match(pattern);
+  return (m && m[1].trim()) || fallback;
+}
+
+// 項目の見出しの次から、次の項目（行頭の■）・フッター・本文末尾のいずれかまでの行を返す
+function extractSectionLines(body, heading) {
+  const m = body.match(new RegExp(`■${heading}\\s*\\n([\\s\\S]*?)(?:^■|PC版SALON|(?![\\s\\S]))`, "m"));
+  return m ? m[1].split("\n") : [];
+}
+
+// 氏名
+function extractName(body) {
+  return extractText(body, /■氏名\s*\n\s*(.+)/, "不明");
+}
+
+// 来店日時
+function extractDatetime(body) {
+  return extractText(body, /■来店日時\s*\n\s*(.+)/, "不明");
+}
+
+// 指名スタッフ
+function extractStaff(body) {
+  return extractText(body, /■指名スタッフ\s*\n\s*(.+)/, "不明");
+}
+
+// 予約時合計金額
+function extractAmount(body) {
+  return extractText(body, /予約時合計金額\s*([0-9,]+円)/, "不明");
+}
+
+// メニュー名（説明文と所要時間目安は除く）
+function extractMenus(body) {
+  const names = extractSectionLines(body, "メニュー")
+    .filter(l => !l.match(/^\s{2,}\S/))           // 字下げ2つ以上の行はメニューの説明文
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith("（所要時間目安"));
+  return names.join("／") || "不明";
+}
+
+// クーポン名（説明文は除く）
+function extractCoupon(body) {
+  // [全員] [再来] など、[ ] だけの行は対象者の表示なので飛ばし、最初の行をクーポン名とする
+  return extractSectionLines(body, "ご利用クーポン")
+    .map(l => l.trim())
+    .find(l => l && !l.match(/^\[[^\]]*\]$/)) || "なし";
+}
+
+// ご要望・ご相談（記入がなければ空文字）
+function extractRequest(body) {
+  const text = extractText(
+    body,
+    /■ご要望・ご相談[^\S\n]*\n([\s\S]*?)(?:^■サロンからお客様への質問|PC版SALON|(?![\s\S]))/m,
+    ""
+  );
+  return /^(?:[-－ー―]|(?:特に|とくに)?なし。?)$/.test(text) ? "" : text;
+}
+
+// サロンからの質問への回答
+function extractAnswer(body) {
+  // 回答には空白行が含まれることがあるため、フッター（なければ本文末尾）までを回答とする
+  return extractText(body, /　回答[：:]([\s\S]*?)(?:PC版SALON|$)/, "なし");
 }
 
 // ============================================================
@@ -252,7 +286,13 @@ function saveProcessedMessageIds(idsSet) {
 // テスト：フォーマット確認（APIは呼ばない）
 // ============================================================
 // テストデータ
-const TEST_RESERVATION = `■予約番号
+const TEST_RESERVATION = `テストサロン【ダミー/ダミー】様
+
+HOT PEPPER Beauty「SALON BOARD」にお客様から
+ご予約が入りました。
+
+◇ご予約内容
+■予約番号
 　BE00000001
 ■氏名
 　山田 太郎（ヤマダ タロウ）
@@ -262,39 +302,126 @@ const TEST_RESERVATION = `■予約番号
 　指名なし
 ■メニュー
 　ジェル
-　オフメニュー
+　【テスト】ダミーメニュー！オフ◎
+　　ダミー説明1★ダミー説明2/補足★
 　（所要時間目安：1時間30分）
 ■ご利用クーポン
 　[全員]
-　【テスト】ダミークーポン
+　【テスト】目立つ♪ダミークーポン \\8,600
+　　ダミー説明なし★ダミー説明1★ダミー説明2/補足★
 ■合計金額
-　予約時合計金額　6,800円
+　予約時合計金額　9,700円
 　今回の利用ギフト券　利用なし
 　今回の利用ポイント　利用なし
-　お支払い予定金額　6,800円
+　お支払い予定金額　9,700円
+※表示金額は、予約時に選択したメニュー金額の合計金額です。（ダミー注記）
+追加料金についてはこちらから↓
+https://example.com/
+◇ご予約付加情報
+■なりたいイメージ
+　なし
+■ご要望・ご相談
+　短めの長さを希望です。
 ■サロンからお客様への質問
-　質問：ご要望があればお書きください
-　回答：当日相談したいです。
+　質問：『ダミーの注意事項』
+1/ダミー質問1（当日相談もOK！）
+2/ダミー質問2
+3/ダミー質問3
+　回答：1/当日相談したいです。
 
-PC版SALON BOARD`;
+2/旅行
 
-const TEST_CANCELLATION = `■予約番号
+3/なし
+
+PC版SALON BOARD
+https://salonboard.com/login/
+スマートフォン版SALON BOARD
+https://salonboard.com/login_sp/
+
+予約受付日時：2026年05月20日（水）14:17
+
+===================================================
+SALON BOARD・HOT PEPPER Beauty
+`;
+
+const TEST_CANCELLATION = `テストサロン【ダミー/ダミー】様
+
+HOT PEPPER Beauty「SALON BOARD」にお客様から
+ご予約のキャンセルがありました。
+
+◇ご予約内容
+■予約番号
 　BE00000002
 ■氏名
 　鈴木 花子（スズキ ハナコ）
 ■来店日時
 　2026年05月13日（水）13:30
 ■指名スタッフ
+　指名なし
+■メニュー
+　ジェル＋【テスト】ダミーメニュー！オフ◎
+　（所要時間目安：2時間40分）
+■ご利用クーポン
+　【テスト】ダミークーポン＋持ち込み 10,000→9,000
+　　★ダミー説明1★ダミー説明2/補足★ダミー説明3(A、Bなど別途料金)
+
+PC版SALON BOARD
+https://salonboard.com/login/
+スマートフォン版SALON BOARD
+https://salonboard.com/login_sp/
+
+予約受付日時：2026年05月10日（日）00:40
+`;
+
+// [再来]の形式のテスト（複数メニュー、項目内の空白行、ご要望ありを含む）
+const TEST_RESERVATION_REPEAT = `◇ご予約内容
+■予約番号
+　BE00000004
+■氏名
+　佐藤 ダミー（サトウ ダミー）
+■来店日時
+　2026年05月25日（月）14:45
+■指名スタッフ
 　テストスタッフ
 ■メニュー
 　ジェル
-　（所要時間目安：2時間15分）
+　ダミーメニュー1・ロングなどのオフ(1センチ以上)
+
+　　ダミー説明1★ダミー説明2/補足★
+　【1本】ダミーメニュー2
+　　ダミー説明1★ダミー説明2/補足★
+　（所要時間目安：1時間25分）
 ■ご利用クーポン
-　【テスト】ダミークーポン`;
+　[再来]
+　【4週以内再来】ダミークーポン \\8,600→\\7,900
+
+　　★ダミー説明1★ダミー説明2/補足★
+■合計金額
+　予約時合計金額　10,650円
+　今回の利用ギフト券　利用なし
+　今回の利用ポイント　利用なし
+　お支払い予定金額　10,650円
+
+※表示金額は、予約時に選択したメニュー金額の合計金額です。（ダミー注記）
+◇ご予約付加情報
+■なりたいイメージ
+　なし
+■ご要望・ご相談
+　ダミーの要望です。当日相談させてください。
+
+■サロンからお客様への質問
+　質問：ダミー質問
+　回答：1
+2
+3
+
+
+PC版SALON BOARD
+https://salonboard.com/login/`;
 
 // [全員]なしの形式のテスト
 const TEST_RESERVATION_NO_BRACKET = `■予約番号
-　BE92221561
+　BE00000003
 ■氏名
 　ダミー（ダミー）
 ■来店日時
@@ -307,12 +434,25 @@ const TEST_RESERVATION_NO_BRACKET = `■予約番号
 　オプションメニュー
 　（所要時間目安：3時間10分）
 ■ご利用クーポン
-　【テスト】ダミークーポン
+　【テスト】ダミークーポン 8,600→7,000
+　　★ダミー説明1★ダミー説明2/補足★
 ■合計金額
 　予約時合計金額　12,150円
 　今回の利用ギフト券　利用なし
 　今回の利用ポイント　利用なし
-　お支払い予定金額　12,150円`;
+　お支払い予定金額　12,150円
+
+◇ご予約付加情報
+■なりたいイメージ
+　なし
+■ご要望・ご相談
+　-
+■サロンからお客様への質問
+　質問：ダミー質問
+　回答：なし
+
+PC版SALON BOARD
+https://salonboard.com/login/`;
 
 // ============================================================
 // テスト：フォーマット確認（ログのみ・API呼ばない）
@@ -324,6 +464,8 @@ function testFormat() {
   Logger.log(formatCancellation(TEST_CANCELLATION));
   Logger.log("=== 予約連絡（[全員]なし形式） ===");
   Logger.log(formatReservation(TEST_RESERVATION_NO_BRACKET));
+  Logger.log("=== 予約連絡（[再来]形式） ===");
+  Logger.log(formatReservation(TEST_RESERVATION_REPEAT));
 }
 
 // ============================================================
