@@ -30,28 +30,29 @@ const CONFIG = (() => {
 // メイン処理
 // ============================================================
 function forwardGmailToLineWorks() {
-  const label = getOrCreateLabel(CONFIG.PROCESSED_LABEL);
-  const query = `from:${CONFIG.SENDER_EMAIL} "◇ご予約内容" newer_than:7d`;
+  const startedAt = Math.floor(Date.now() / 1000);
+
+  // Gmail の1日の利用上限を超えないよう、前回の確認以降に届いたメールだけを調べる
+  const query = `from:${CONFIG.SENDER_EMAIL} "◇ご予約内容" after:${getSearchStart(startedAt)}`;
   const threads = GmailApp.search(query);
 
-  if (threads.length === 0) {
-    Logger.log("転送対象メールなし");
-    return;
-  }
-
-  const token = getAccessToken();
-  if (!token) {
-    Logger.log("アクセストークン取得失敗。処理中断。");
-    return;
-  }
-
   const processedIds = getProcessedMessageIds();
+  let token = null;
+  let label = null;
+  let allSent = true;
 
-  threads.forEach((thread) => {
-    thread.getMessages().forEach((message) => {
+  for (const thread of threads) {
+    for (const message of thread.getMessages()) {
       const messageId = message.getId();
 
       if (processedIds.has(messageId)) {
+        continue;
+      }
+
+      // トークンは未転送のメールがあるときだけ取得する
+      token = token || getAccessToken();
+      if (!token) {
+        Logger.log("アクセストークン取得失敗。処理中断。");
         return;
       }
 
@@ -70,13 +71,20 @@ function forwardGmailToLineWorks() {
         // 途中で例外が起きても再送しないよう、送信のたびに保存する
         processedIds.add(messageId);
         saveProcessedMessageIds(processedIds);
+        label = label || getOrCreateLabel(CONFIG.PROCESSED_LABEL);
         thread.addLabel(label);
         Logger.log(`転送成功: ${subject}`);
       } else {
+        allSent = false;
         Logger.log(`転送失敗: ${subject}`);
       }
-    });
-  });
+    }
+  }
+
+  // 失敗や例外があったときは更新せず、次回も同じ範囲から調べ直す
+  if (allSent) {
+    saveLastCheckedAt(startedAt);
+  }
 }
 
 // ============================================================
@@ -266,6 +274,18 @@ function base64UrlEncode(str) {
 
 function getOrCreateLabel(labelName) {
   return GmailApp.getUserLabelByName(labelName) || GmailApp.createLabel(labelName);
+}
+
+// 検索を始める時刻（UNIX秒）。前回の確認時刻の1時間前から、最大で7日前まで
+function getSearchStart(now) {
+  const oldest = now - 7 * 24 * 60 * 60;
+  const last = Number(PropertiesService.getScriptProperties().getProperty("LAST_CHECKED_AT"));
+  // 検索への反映が遅れたメールを取りこぼさないよう、1時間重ねて調べる
+  return last ? Math.max(last - 60 * 60, oldest) : oldest;
+}
+
+function saveLastCheckedAt(time) {
+  PropertiesService.getScriptProperties().setProperty("LAST_CHECKED_AT", String(time));
 }
 
 function getProcessedMessageIds() {
